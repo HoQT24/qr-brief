@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>Dein Dokument</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --card: #ffffff; --text: #1d1d1f; --muted: #6b6b70;
+    --accent: #1f5f8b; --accent-text: #ffffff; --border: #e3e1dc; --error: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141416; --card: #1f1f22; --text: #f2f2f3; --muted: #a0a0a6;
+      --accent: #6aa9d6; --accent-text: #0b1620; --border: #2e2e33; --error: #f2b8b5;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 16px;
+  }
+  .card {
+    width: 100%; max-width: 420px; background: var(--card); border: 1px solid var(--border);
+    border-radius: 18px; padding: 28px 22px; text-align: center;
+  }
+  h1 { font-size: 1.35rem; margin: 0 0 8px; }
+  p { color: var(--muted); margin: 0 0 22px; line-height: 1.45; }
+  .btn {
+    display: block; width: 100%; padding: 14px; margin-top: 10px; border-radius: 12px;
+    font-size: 1rem; font-weight: 600; text-decoration: none; cursor: pointer;
+    border: 1px solid var(--accent); background: transparent; color: var(--accent);
+  }
+  .btn.primary { background: var(--accent); color: var(--accent-text); }
+  .error h1 { color: var(--error); }
+  .spinner {
+    width: 34px; height: 34px; margin: 6px auto 18px; border-radius: 50%;
+    border: 3px solid var(--border); border-top-color: var(--accent); animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  [hidden] { display: none !important; }
+  .note { font-size: 0.8rem; margin: 20px 0 0; }
+</style>
+</head>
+<body>
+<main class="card" id="card">
+  <div id="loading">
+    <div class="spinner"></div>
+    <h1>Dokument wird geladen</h1>
+    <p>Die Datei wird direkt auf deinem Gerät entschlüsselt.</p>
+  </div>
+
+  <div id="ready" hidden>
+    <h1>Dein Dokument ist da</h1>
+    <p>Speichere es in deinen Dateien oder öffne es direkt.</p>
+    <button class="btn primary" id="shareBtn" hidden>In Dateien sichern / teilen</button>
+    <a class="btn primary" id="openBtn" target="_blank" rel="noopener">PDF öffnen</a>
+    <a class="btn" id="downloadBtn" download="Dokument.pdf">Herunterladen</a>
+    <p class="note">Der Schlüssel steckt nur im QR-Code auf deinem Brief.</p>
+  </div>
+
+  <div id="failed" class="error" hidden>
+    <h1>Das hat nicht geklappt</h1>
+    <p id="errorText"></p>
+  </div>
+</main>
+
+<script>
+  const SUPABASE_URL = "https://dltbhzzrguagdcfzuhei.supabase.co";
+  const BUCKET = "briefe";
+
+  const show = (id) => {
+    for (const s of ["loading", "ready", "failed"]) document.getElementById(s).hidden = s !== id;
+  };
+  const fail = (msg) => { document.getElementById("errorText").textContent = msg; show("failed"); };
+
+  function fromB64url(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    const bin = atob(s);
+    return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+  }
+
+  async function run() {
+    const [id, keyText] = location.hash.slice(1).split(".");
+    // Schlüssel aus der Adresszeile entfernen, damit er nicht im Verlauf bleibt.
+    history.replaceState(null, "", location.pathname);
+
+    if (!/^[0-9a-f]{32}$/.test(id || "") || !keyText) {
+      return fail("Der QR-Code ist unvollständig. Bitte scanne ihn noch einmal.");
+    }
+    if (!window.crypto || !crypto.subtle) {
+      return fail("Dein Browser unterstützt die Entschlüsselung nicht.");
+    }
+
+    let res;
+    try {
+      res = await fetch(`${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${id}.bin`, { cache: "no-store" });
+    } catch {
+      return fail("Keine Verbindung. Bitte prüfe dein Internet.");
+    }
+    if (!res.ok) return fail("Dieses Dokument ist nicht mehr verfügbar.");
+
+    let pdf;
+    try {
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const key = await crypto.subtle.importKey("raw", fromB64url(keyText), "AES-GCM", false, ["decrypt"]);
+      pdf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: buf.slice(0, 12) }, key, buf.slice(12));
+    } catch {
+      return fail("Das Dokument ließ sich nicht entschlüsseln.");
+    }
+
+    const fileName = "Dokument.pdf";
+    const blob = new Blob([pdf], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    document.getElementById("openBtn").href = url;
+    document.getElementById("downloadBtn").href = url;
+
+    const file = new File([pdf], fileName, { type: "application/pdf" });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      const shareBtn = document.getElementById("shareBtn");
+      shareBtn.hidden = false;
+      document.getElementById("openBtn").classList.remove("primary");
+      shareBtn.addEventListener("click", () => navigator.share({ files: [file] }).catch(() => {}));
+    }
+    show("ready");
+  }
+
+  run();
+</script>
+</body>
+</html>
